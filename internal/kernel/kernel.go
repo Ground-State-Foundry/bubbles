@@ -16,6 +16,7 @@ import (
 	"github.com/Sentinal-Glimpass/bubbles/internal/bus"
 	"github.com/Sentinal-Glimpass/bubbles/internal/caps"
 	"github.com/Sentinal-Glimpass/bubbles/internal/costmeter"
+	"github.com/Sentinal-Glimpass/bubbles/internal/extlink"
 	"github.com/Sentinal-Glimpass/bubbles/internal/groups"
 	"github.com/Sentinal-Glimpass/bubbles/internal/health"
 	"github.com/Sentinal-Glimpass/bubbles/internal/inbox"
@@ -83,6 +84,11 @@ type Kernel struct {
 	// survives before falling back to a fresh one (a doomed --resume exits fast).
 	// Tests set it to 0; real use gives claude a moment to fail.
 	RelaunchProbe time.Duration
+
+	// ExtSink receives every message a bubble sends to an outside agent
+	// ("ext:<id>", see internal/extlink): the daemon fans it out to the agent's
+	// live streams and callback. nil = no one listening (still kept in history).
+	ExtSink func(m inbox.Message)
 
 	// RelaunchBackoff is the suppression window after the FIRST failed relaunch;
 	// it doubles per consecutive failure up to RelaunchBackoffCap, and after
@@ -583,6 +589,9 @@ func (k *Kernel) session(a addr.Address) runner.Session { return k.sessions.Get(
 func (k *Kernel) Send(from, to addr.Address, subject, body string, replyTo int, urgent bool) (int, error) {
 	if !k.Caps.CanSend(from, to) {
 		return 0, ErrNotContact
+	}
+	if extlink.IsExt(to) {
+		return k.sendToExt(from, to, subject, body, replyTo), nil
 	}
 	if !from.IsRoot() && !to.IsRoot() {
 		if b, ok := k.Reg.Get(to); ok && b.Disabled {
@@ -1720,4 +1729,53 @@ func (k *Kernel) StartRoot(dir string) error {
 	}
 	k.setSession(addr.Root, sess)
 	return nil
+}
+
+// sendToExt records a bubble's message to an outside agent and hands it to
+// ExtSink. Nothing is typed into any session: the agent is not a bubble. The
+// message is filed Read so it never counts as anyone's unread mail; the agent
+// reads it through ExtThread (history) or the sink (stream / callback).
+func (k *Kernel) sendToExt(from, to addr.Address, subject, body string, replyTo int) int {
+	fromName := ""
+	if b, ok := k.Reg.Get(from); ok {
+		fromName = b.Label()
+	}
+	m := inbox.Message{From: from, FromName: fromName, To: to, Subject: subject, Body: body, ReplyTo: replyTo, Read: true}
+	m.ID = k.Store.Append(m)
+	if sink := k.ExtSink; sink != nil {
+		sink(m)
+	} else if k.Cost != nil {
+		k.Cost.Add(from, costmeter.FNoticesSuppressed, 1)
+	}
+	return m.ID
+}
+
+// ExtDeliver files an outside agent's message to its one target bubble. It is
+// urgent (wakes the bubble, so replies are timely) and grants the reply edge,
+// so the bubble answers with an ordinary send to the agent's ext: address.
+func (k *Kernel) ExtDeliver(from addr.Address, label string, target addr.Address, subject, body string) (int, error) {
+	if !extlink.IsExt(from) {
+		return 0, fmt.Errorf("kernel: %s is not an outside-agent address", from)
+	}
+	b, ok := k.Reg.Get(target)
+	if !ok {
+		return 0, fmt.Errorf("kernel: no bubble at %s", target)
+	}
+	if b.Disabled {
+		return 0, ErrDisabled
+	}
+	return k.deliverMessage(from, label, target, subject, body, 0, true, true), nil
+}
+
+// ExtThread returns the conversation between an outside agent and its bubble,
+// oldest first, keeping only messages with id > sinceID.
+func (k *Kernel) ExtThread(ext addr.Address, sinceID int) []inbox.Message {
+	all, _ := k.Store.Snapshot()
+	var out []inbox.Message
+	for _, m := range all {
+		if m.ID > sinceID && (m.From == ext || m.To == ext) {
+			out = append(out, m)
+		}
+	}
+	return out
 }
