@@ -597,6 +597,8 @@ func (m Model) View() string {
 		b.WriteString(sel(1) + "model:   " + modelChoiceLabel(m.editModel) + "   (←/→)\n")
 		b.WriteString(sel(2) + "spawn grant (depth 1): " + onOff(m.editGrant) + "   (←/→ toggle)\n")
 		b.WriteString(helpStyle.Render("  saving a model/grant change bounces the session so it takes effect now (conversation resumes)") + "\n")
+	case m.linkOpen:
+		b.WriteString(m.linkView())
 	case m.groupEdit:
 		g, _ := m.k.Groups.Get(m.groupEditName)
 		b.WriteString(fmt.Sprintf("edit group '%s' (%d members) — ↑/↓ move · enter add/remove a bubble (✓) · esc done\n",
@@ -626,7 +628,7 @@ func (m Model) View() string {
 			b.WriteString("  " + cur + g.Name + fmt.Sprintf(" (%d members)\n", len(g.Members)))
 		}
 	default:
-		b.WriteString(helpStyle.Render("↑/↓ move · →/← expand · enter dive · 0-9 jump · m+0-9 slot · n new · e edit · d delete · x disable · w always-on · i introduce · g group · G del-group · ctrl+p perms · q quit") + "\n")
+		b.WriteString(helpStyle.Render("↑/↓ move · →/← expand · enter dive · 0-9 jump · m+0-9 slot · n new · e edit · d delete · x disable · w always-on · L link · i introduce · g group · G del-group · ctrl+p perms · q quit") + "\n")
 	}
 	return overlayTopRight(b.String(), usagePanel(m), m.width)
 }

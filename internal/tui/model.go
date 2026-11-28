@@ -159,6 +159,8 @@ type Model struct {
 	editModel   string
 	editGrant   bool
 
+	linkDialog // external-agent link dialog (key L), see extlink.go
+
 	groupEdit     bool   // group-membership editor open
 	groupEditName string // group being edited
 
@@ -450,6 +452,9 @@ func (m Model) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.groupEdit {
 		return m.updateGroupEdit(msg)
 	}
+	if m.linkOpen {
+		return m.updateLink(msg)
+	}
 	// digits: jump to a bound slot / bind a free one, or (re)assign when armed with `m`
 	if len(msg.Runes) == 1 && msg.Runes[0] >= '0' && msg.Runes[0] <= '9' {
 		return m.handleDigit(int(msg.Runes[0] - '0'))
@@ -564,6 +569,10 @@ func (m Model) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.k.SetEnabled(a, b.Disabled) // currently disabled -> enable; else disable
 			}
 			m.rows = m.fleetRows()
+		}
+	case "L": // external-agent link for the highlighted bubble
+		if a := m.curAddr(); a != "" && !a.IsRoot() && m.k.ExtLinks != nil {
+			m = m.openLink(a)
 		}
 	case "w": // toggle always-on receiver: kept hot, every message urgent (never miss mail)
 		if a := m.curAddr(); a != "" && !a.IsRoot() {
