@@ -183,6 +183,7 @@ func backgroundChecks(d checkDeps) []bgCheck {
 		{Check: supervisor.Check{Name: "save-inbox", Every: 2 * time.Second, Fn: plain(saverStep(d.baseDir, k, k.Store.Version, saveInbox))}, phase: phaseAfterLoad},
 		{Check: supervisor.Check{Name: "save-tasks", Every: 2 * time.Second, Fn: plain(saverStep(d.baseDir, k, k.Tasks.Version, saveTasks))}, phase: phaseAfterLoad},
 		{Check: supervisor.Check{Name: "save-schedules", Every: 2 * time.Second, Fn: plain(saverStep(d.baseDir, k, k.Sched.Version, saveSchedules))}, phase: phaseAfterLoad},
+		{Check: supervisor.Check{Name: "save-extlinks", Every: 2 * time.Second, Fn: plain(saverStep(d.baseDir, k, extLinksVersion(k), saveExtLinks))}, phase: phaseAfterLoad},
 	}
 }
 

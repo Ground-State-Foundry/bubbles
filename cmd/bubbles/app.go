@@ -311,6 +311,7 @@ func runApp() {
 	inboxExisted, inboxOK := loadInbox(baseDir, k)
 	loadSchedules(baseDir, k)
 	loadTasks(baseDir, k)
+	loadExtLinks(baseDir, k)
 
 	// Every load above is done, so the boot checks can start: they are the OTHER
 	// thing in main that touches these stores on its own, and until this line

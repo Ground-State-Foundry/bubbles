@@ -89,6 +89,10 @@ type Kernel struct {
 	// ("ext:<id>", see internal/extlink): the daemon fans it out to the agent's
 	// live streams and callback. nil = no one listening (still kept in history).
 	ExtSink func(m inbox.Message)
+	// ExtLinks holds outside-agent links (nil = feature off). ExtRevoked is
+	// called after a revoke so live streams can be closed at once.
+	ExtLinks   *extlink.Store
+	ExtRevoked func(id string)
 
 	// RelaunchBackoff is the suppression window after the FIRST failed relaunch;
 	// it doubles per consecutive failure up to RelaunchBackoffCap, and after
@@ -1778,4 +1782,44 @@ func (k *Kernel) ExtThread(ext addr.Address, sinceID int) []inbox.Message {
 		}
 	}
 	return out
+}
+
+// ExtLinkTTLs are the expiry choices offered when minting an outside-agent
+// link, in picker order; 0 means never. Default is ExtLinkTTLs[ExtLinkDefaultTTL].
+var ExtLinkTTLs = []time.Duration{24 * time.Hour, 7 * 24 * time.Hour, 30 * 24 * time.Hour, 0}
+
+// ExtLinkDefaultTTL indexes ExtLinkTTLs: 30 days.
+const ExtLinkDefaultTTL = 2
+
+// ExtLinkURL is the URL an outside agent uses for l ("" if no HTTP server).
+func (k *Kernel) ExtLinkURL(l extlink.Link) string {
+	if k.WebhookBase == "" {
+		return ""
+	}
+	return k.WebhookBase + "/x/" + l.Token
+}
+
+// CreateExtLink mints a link from an outside agent to bubble target.
+func (k *Kernel) CreateExtLink(target addr.Address, label string, ttl time.Duration) (extlink.Link, error) {
+	if k.ExtLinks == nil {
+		return extlink.Link{}, errors.New("kernel: external links are not enabled")
+	}
+	if target.IsRoot() {
+		return extlink.Link{}, errors.New("kernel: links go to a bubble, not root")
+	}
+	if _, ok := k.Reg.Get(target); !ok {
+		return extlink.Link{}, fmt.Errorf("kernel: no bubble at %s", target)
+	}
+	return k.ExtLinks.Create(target, label, ttl, k.clockNow()), nil
+}
+
+// RevokeExtLink disables a link at once and closes its open streams.
+func (k *Kernel) RevokeExtLink(id string) bool {
+	if k.ExtLinks == nil || !k.ExtLinks.Revoke(id) {
+		return false
+	}
+	if k.ExtRevoked != nil {
+		k.ExtRevoked(id)
+	}
+	return true
 }
