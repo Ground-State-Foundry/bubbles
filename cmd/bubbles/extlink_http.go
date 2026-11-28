@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Sentinal-Glimpass/bubbles/internal/addr"
 	"github.com/Sentinal-Glimpass/bubbles/internal/extlink"
 	"github.com/Sentinal-Glimpass/bubbles/internal/inbox"
 	"github.com/Sentinal-Glimpass/bubbles/internal/kernel"
@@ -45,6 +46,10 @@ func newExtService(k *kernel.Kernel, p *extlink.Pusher, limiter *rateLimiter) *e
 	p.OnGiveUp = func(l extlink.Link, err error) {
 		fmt.Fprintf(os.Stderr, "bubbles: ext link %s (%s): callback gave up: %v (reply kept in history)\n", l.ID, l.Label, err)
 	}
+	p.OnDrop = func(l extlink.Link) {
+		fmt.Fprintf(os.Stderr, "bubbles: ext link %s (%s): %d callbacks already in flight; reply not pushed (kept in history)\n", l.ID, l.Label, extlink.MaxInFlight)
+	}
+	p.Current = k.ExtLinks.ByID
 	k.ExtSink = s.deliver
 	k.ExtRevoked = s.hub.CloseAll
 	return s
@@ -113,11 +118,18 @@ func (s *extService) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case sub == "" && r.Method == http.MethodPost:
 		s.serveMCP(w, r, l)
-	case (sub == "" || sub == "events") && r.Method == http.MethodGet:
-		if sub == "" && !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
-			extJSON(w, 200, s.about(l))
+	case sub == "" && r.Method == http.MethodGet:
+		// MCP clients open a GET stream here and parse every event as
+		// JSON-RPC; our reply stream is not that, so — as the transport
+		// allows — we offer no server stream on the MCP path. Replies are
+		// streamed on /events. A plain GET (a browser) gets the about card.
+		if strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+			w.Header().Set("Allow", "POST, DELETE")
+			extErr(w, http.StatusMethodNotAllowed, "no server stream on the MCP endpoint; use GET <url>/events")
 			return
 		}
+		extJSON(w, 200, s.about(l))
+	case sub == "events" && r.Method == http.MethodGet:
 		s.serveStream(w, r, l)
 	case sub == "" && r.Method == http.MethodDelete:
 		w.WriteHeader(http.StatusNoContent) // stateless MCP: nothing to end
@@ -451,7 +463,17 @@ func extLinksPath(baseDir string) string { return filepath.Join(baseDir, ".bubbl
 func loadExtLinks(baseDir string, k *kernel.Kernel) {
 	k.ExtLinks = extlink.NewStore()
 	if err := k.ExtLinks.Load(extLinksPath(baseDir)); err != nil {
-		fmt.Fprintf(os.Stderr, "bubbles: external links not loaded: %v (file left untouched)\n", err)
+		fmt.Fprintf(os.Stderr, "bubbles: external links not loaded: %v\n", err)
+	}
+	// Links to bubbles deleted while they were live (or before deletion
+	// revoked links) must not reach whichever bubble inherits the address.
+	if n := k.ExtLinks.RevokeOrphans(func(a addr.Address) bool { _, ok := k.Reg.Get(a); return ok }); n > 0 {
+		fmt.Fprintf(os.Stderr, "bubbles: revoked %d external link(s) to bubbles that no longer exist\n", n)
+	}
+	k.ExtPersist = func() {
+		if err := saveExtLinks(baseDir, k); err != nil {
+			fmt.Fprintf(os.Stderr, "bubbles: saving external links: %v\n", err)
+		}
 	}
 }
 

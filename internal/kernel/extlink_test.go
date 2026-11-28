@@ -4,8 +4,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Sentinal-Glimpass/bubbles/internal/addr"
+	"github.com/Sentinal-Glimpass/bubbles/internal/extlink"
 	"github.com/Sentinal-Glimpass/bubbles/internal/inbox"
 	"github.com/Sentinal-Glimpass/bubbles/internal/runner"
 )
@@ -79,5 +81,32 @@ func TestReplyReachesHistoryWithoutListeners(t *testing.T) {
 	}
 	if after := k.ExtThread(ext, outID); len(after) != 1 || after[0].Body != "5" {
 		t.Fatalf("since filter = %+v", after)
+	}
+}
+
+// Review #1: deleting a bubble must kill its links — its address can be
+// re-issued to a NEW bubble after a restart, and the old URL must not reach it.
+func TestDeleteBubbleRevokesItsLinks(t *testing.T) {
+	k, _, a := extKernel(t)
+	k.ExtLinks = extlink.NewStore()
+	l, err := k.CreateExtLink(a, "sam", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.DeleteBubble(a)
+	if _, ok := k.ExtLinks.Resolve(l.Token, time.Now()); ok {
+		t.Fatal("link to a deleted bubble still resolves")
+	}
+}
+
+// Review #5: a revoke is persisted synchronously, not left to the autosave.
+func TestRevokePersistsImmediately(t *testing.T) {
+	k, _, a := extKernel(t)
+	k.ExtLinks = extlink.NewStore()
+	l, _ := k.CreateExtLink(a, "sam", 0)
+	saved := 0
+	k.ExtPersist = func() { saved++ }
+	if !k.RevokeExtLink(l.ID) || saved != 1 {
+		t.Fatalf("revoke did not persist synchronously (saves=%d)", saved)
 	}
 }

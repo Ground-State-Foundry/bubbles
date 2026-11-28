@@ -9,9 +9,12 @@ package extlink
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -59,12 +62,20 @@ func (l Link) Live(now time.Time) bool {
 // Store holds every link. Safe for concurrent use.
 type Store struct {
 	mu      sync.Mutex
-	links   map[string]*Link // by ID
+	links   map[string]*Link  // by ID
+	byToken map[string]string // sha256(token) -> ID
 	version int64
 }
 
 // NewStore returns an empty store.
-func NewStore() *Store { return &Store{links: map[string]*Link{}} }
+func NewStore() *Store { return &Store{links: map[string]*Link{}, byToken: map[string]string{}} }
+
+// tokenKey indexes tokens by hash, so lookup is a map probe on a value the
+// caller cannot steer byte-by-byte, not a string compare across every link.
+func tokenKey(token string) string {
+	h := sha256.Sum256([]byte(token))
+	return string(h[:])
+}
 
 func randHex(n int) string {
 	b := make([]byte, n)
@@ -90,6 +101,7 @@ func (s *Store) Create(target addr.Address, label string, ttl time.Duration, now
 		l.Expires = now.Add(ttl)
 	}
 	s.links[l.ID] = l
+	s.byToken[tokenKey(l.Token)] = l.ID
 	s.version++
 	return *l
 }
@@ -101,12 +113,34 @@ func (s *Store) Resolve(token string, now time.Time) (Link, bool) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	l, ok := s.links[s.byToken[tokenKey(token)]]
+	if !ok || subtle.ConstantTimeCompare([]byte(l.Token), []byte(token)) != 1 || !l.Live(now) {
+		return Link{}, false
+	}
+	return *l, true
+}
+
+// RevokeOrphans revokes every live link whose target fails exists; it returns
+// how many it revoked. Run at startup, after the fleet is restored.
+func (s *Store) RevokeOrphans(exists func(addr.Address) bool) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
 	for _, l := range s.links {
-		if l.Token == token && l.Live(now) {
-			return *l, true
+		if !l.Revoked && !exists(l.Target) {
+			l.Revoked = true
+			n++
 		}
 	}
-	return Link{}, false
+	if n > 0 {
+		s.version++
+	}
+	return n
+}
+
+// RevokeTarget revokes every link to a (its bubble was deleted).
+func (s *Store) RevokeTarget(a addr.Address) int {
+	return s.RevokeOrphans(func(t addr.Address) bool { return t != a })
 }
 
 // ByID returns a link by id, live or not.
@@ -201,14 +235,22 @@ func (s *Store) Load(path string) error {
 	}
 	var all []Link
 	if err := json.Unmarshal(b, &all); err != nil {
-		return err
+		// Never let the next save overwrite links we could not read: move the
+		// file aside so the operator can recover it, and say where it went.
+		bad := fmt.Sprintf("%s.bad-%d", path, time.Now().UnixNano())
+		if rerr := os.Rename(path, bad); rerr != nil {
+			return fmt.Errorf("%v; could not move it aside: %v", err, rerr)
+		}
+		return fmt.Errorf("%v; unreadable file moved to %s", err, bad)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.links = map[string]*Link{}
+	s.byToken = map[string]string{}
 	for i := range all {
 		l := all[i]
 		s.links[l.ID] = &l
+		s.byToken[tokenKey(l.Token)] = l.ID
 	}
 	return nil
 }

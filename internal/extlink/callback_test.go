@@ -98,3 +98,57 @@ func TestCallbackBlocksPrivateAddresses(t *testing.T) {
 		t.Fatal("strict client connected to loopback")
 	}
 }
+
+// Review #4: NAT64 / 6to4 wrappers and other special ranges are refused.
+func TestCallbackBlocksEmbeddedPrivateIPv4(t *testing.T) {
+	strict := NewPusher(false)
+	for _, u := range []string{
+		"https://[64:ff9b::a9fe:a9fe]/", "https://[64:ff9b::a00:1]/", "https://[64:ff9b:1::a9fe:a9fe]/",
+		"https://[2002:a9fe:a9fe::]/", "https://0.1.2.3/", "https://198.18.0.1/", "https://192.0.0.1/",
+	} {
+		if err := strict.Validate(u); err == nil {
+			t.Errorf("Validate(%q) accepted", u)
+		}
+	}
+	if err := strict.Validate("https://[64:ff9b::808:808]/"); err != nil { // NAT64 of 8.8.8.8: public
+		t.Errorf("public NAT64 address rejected: %v", err)
+	}
+}
+
+// Review #6: retries stop once the link is revoked.
+func TestPushStopsWhenLinkRevoked(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(500) }))
+	defer srv.Close()
+	var live atomic.Bool
+	live.Store(true)
+	p := NewPusher(true)
+	p.Backoff = []time.Duration{20 * time.Millisecond, 20 * time.Millisecond, 20 * time.Millisecond, 20 * time.Millisecond, 20 * time.Millisecond}
+	l := Link{ID: "x", Token: "tok", Callback: srv.URL}
+	p.Current = func(id string) (Link, bool) { return l, live.Load() }
+	p.Push(l, []byte(`{}`))
+	time.Sleep(10 * time.Millisecond)
+	live.Store(false)
+	time.Sleep(200 * time.Millisecond)
+	if n := calls.Load(); n > 2 {
+		t.Fatalf("pushed %d times after revoke", n)
+	}
+}
+
+// Review #6: in-flight pushes per link are capped (slow receivers can't pile up goroutines).
+func TestPushCapsInFlight(t *testing.T) {
+	block := make(chan struct{})
+	defer close(block)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-block }))
+	defer srv.Close()
+	p := NewPusher(true)
+	dropped := 0
+	p.OnDrop = func(Link) { dropped++ }
+	l := Link{ID: "x", Token: "tok", Callback: srv.URL}
+	for i := 0; i < MaxInFlight+5; i++ {
+		p.Push(l, []byte(`{}`))
+	}
+	if dropped != 5 {
+		t.Fatalf("dropped %d, want 5", dropped)
+	}
+}

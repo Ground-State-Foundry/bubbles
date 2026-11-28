@@ -83,3 +83,37 @@ func TestLinksPersistAcrossReload(t *testing.T) {
 		t.Fatal("missing file must load as empty")
 	}
 }
+
+// Review #2: a file that will not parse is moved aside, never overwritten.
+func TestCorruptFileIsMovedAside(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "extlinks.json")
+	os.WriteFile(p, []byte(`[{"id":"x","tok`), 0o600)
+	s := NewStore()
+	err := s.Load(p)
+	if err == nil {
+		t.Fatal("corrupt file loaded without error")
+	}
+	matches, _ := filepath.Glob(p + ".bad-*")
+	if len(matches) != 1 {
+		t.Fatalf("corrupt file not preserved aside: %v (err %v)", matches, err)
+	}
+	if b, _ := os.ReadFile(matches[0]); string(b) != `[{"id":"x","tok` {
+		t.Fatal("preserved copy differs from the original")
+	}
+}
+
+// Review #1 (restart half): links to bubbles that no longer exist are revoked.
+func TestRevokeOrphans(t *testing.T) {
+	s := NewStore()
+	keep := s.Create("0.1", "a", 0, t0)
+	gone := s.Create("0.9", "b", 0, t0)
+	if n := s.RevokeOrphans(func(a addr.Address) bool { return a == "0.1" }); n != 1 {
+		t.Fatalf("revoked %d, want 1", n)
+	}
+	if _, ok := s.Resolve(keep.Token, t0); !ok {
+		t.Fatal("live link revoked")
+	}
+	if _, ok := s.Resolve(gone.Token, t0); ok {
+		t.Fatal("orphan link still resolves")
+	}
+}

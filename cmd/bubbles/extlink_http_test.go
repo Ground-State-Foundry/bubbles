@@ -265,3 +265,19 @@ func TestMCPNotificationAccepted(t *testing.T) {
 		t.Fatalf("notification: %d, want 202", code)
 	}
 }
+
+// Review #3: an MCP client's GET stream must not receive non-JSON-RPC events
+// (or steal one of the link's /events slots): the bare path answers 405.
+func TestMCPGetStreamNotOffered(t *testing.T) {
+	f := newExtFixture(t)
+	req, _ := http.NewRequest("GET", f.url(""), nil)
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed || f.ext.hub.Streams(f.link.ID) != 0 {
+		t.Fatalf("bare SSE GET: %d, streams %d", resp.StatusCode, f.ext.hub.Streams(f.link.ID))
+	}
+}

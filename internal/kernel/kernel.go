@@ -93,6 +93,7 @@ type Kernel struct {
 	// called after a revoke so live streams can be closed at once.
 	ExtLinks   *extlink.Store
 	ExtRevoked func(id string)
+	ExtPersist func() // saves the link store now (a revoke must survive a crash)
 
 	// RelaunchBackoff is the suppression window after the FIRST failed relaunch;
 	// it doubles per consecutive failure up to RelaunchBackoffCap, and after
@@ -1621,6 +1622,7 @@ func (k *Kernel) DeleteBubble(a addr.Address) []addr.Address {
 		k.Caps.Purge(v)             // drop it from EVERY bubble's contacts, so no ghost lingers
 		k.Sched.PurgeBubble(v)      // drop any wake schedules for/by it
 		k.Tasks.PurgeParticipant(v) // cancel its open tasks / degrade tasks it verified
+		k.revokeLinksTo(v)          // its address may be re-issued: the old URLs must die
 		// Crash-loop state is per-address and nothing else clears it for a bubble
 		// that is gone: SetEnabled and ClearRelaunchFailures are unreachable once
 		// the registry entry is removed, and no relaunch can ever succeed to clear
@@ -1821,5 +1823,18 @@ func (k *Kernel) RevokeExtLink(id string) bool {
 	if k.ExtRevoked != nil {
 		k.ExtRevoked(id)
 	}
+	if k.ExtPersist != nil {
+		k.ExtPersist()
+	}
 	return true
+}
+
+// revokeLinksTo kills every link to bubble a (it is being deleted).
+func (k *Kernel) revokeLinksTo(a addr.Address) {
+	if k.ExtLinks == nil {
+		return
+	}
+	for _, l := range k.ExtLinks.ForTarget(a) {
+		k.RevokeExtLink(l.ID)
+	}
 }

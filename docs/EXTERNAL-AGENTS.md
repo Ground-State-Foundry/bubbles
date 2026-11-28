@@ -162,8 +162,9 @@ data: {"id":4214,"direction":"from_bubble","from":"0.5","body":"..."}
   get every reply you missed first.
 - A link can have up to 4 open streams. Opening a fifth closes the oldest.
   The stream ends when the link expires or is revoked.
-- `GET $URL` with `Accept: text/event-stream` is the same stream, which is
-  how MCP clients open it.
+- The stream lives at `/events` only. `GET $URL` with
+  `Accept: text/event-stream` answers `405`, because the bare URL is the MCP
+  endpoint and MCP clients expect JSON-RPC on that stream.
 
 ### C. Pull (history)
 

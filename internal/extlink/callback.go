@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -36,26 +37,75 @@ func Verify(token, ts string, body []byte, sig string) bool {
 	return hmac.Equal([]byte(Sign(token, n, body)), []byte(sig))
 }
 
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+var (
+	blockedV4 = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),     // "this network"
+		netip.MustParsePrefix("100.64.0.0/10"), // CGNAT
+		netip.MustParsePrefix("192.0.0.0/24"),  // IETF protocol assignments
+		netip.MustParsePrefix("198.18.0.0/15"), // benchmarking
+	}
+	nat64a = netip.MustParsePrefix("64:ff9b::/96")
+	nat64b = netip.MustParsePrefix("64:ff9b:1::/48")
+	sixTo4 = netip.MustParsePrefix("2002::/16")
+)
+
+// embeddedV4 returns the IPv4 address an IPv6 translation address carries
+// (NAT64 64:ff9b::/96 and 64:ff9b:1::/48 in the low 32 bits, 6to4 2002::/16
+// in bits 16-47), so a wrapped private address is judged as itself.
+func embeddedV4(ip netip.Addr) (netip.Addr, bool) {
+	if !ip.Is6() {
+		return netip.Addr{}, false
+	}
+	b := ip.As16()
+	switch {
+	case nat64a.Contains(ip), nat64b.Contains(ip):
+		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
+	case sixTo4.Contains(ip):
+		return netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}), true
+	}
+	return netip.Addr{}, false
+}
 
 // forbidden reports whether ip must never be a callback target: anything that
 // reaches this host or its private network (the EC2 metadata endpoint
 // 169.254.169.254 included). allowLoopback exempts loopback only (tests).
 func forbidden(ip netip.Addr, allowLoopback bool) bool {
 	ip = ip.Unmap()
+	if v4, ok := embeddedV4(ip); ok {
+		return forbidden(v4, false) // a translated loopback is never a test receiver
+	}
 	if ip.IsLoopback() {
 		return !allowLoopback
 	}
-	return ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() || cgnat.Contains(ip)
+	if ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	for _, p := range blockedV4 {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
+
+// MaxInFlight caps concurrent deliveries (including their retries) per link;
+// beyond it a reply is not pushed (it stays in history) and OnDrop is called.
+const MaxInFlight = 16
 
 // Pusher POSTs bubble replies to agents' callback URLs.
 type Pusher struct {
-	Client        *http.Client
-	Backoff       []time.Duration // waits between attempts; attempts = len+1
-	OnGiveUp      func(l Link, err error)
+	Client   *http.Client
+	Backoff  []time.Duration // waits between attempts; attempts = len+1
+	OnGiveUp func(l Link, err error)
+	OnDrop   func(l Link) // a push skipped because MaxInFlight are already running
+	// Current re-reads a link before every attempt, so a revoke, expiry or
+	// callback change takes effect mid-retry. nil = use the link as pushed.
+	Current       func(id string) (Link, bool)
 	allowLoopback bool
+
+	mu       sync.Mutex
+	inFlight map[string]int
 }
 
 // NewPusher returns a pusher whose client refuses private destinations at
@@ -120,11 +170,38 @@ func (p *Pusher) Push(l Link, payload []byte) {
 	if l.Callback == "" {
 		return
 	}
+	p.mu.Lock()
+	if p.inFlight == nil {
+		p.inFlight = map[string]int{}
+	}
+	if p.inFlight[l.ID] >= MaxInFlight {
+		p.mu.Unlock()
+		if p.OnDrop != nil {
+			p.OnDrop(l)
+		}
+		return
+	}
+	p.inFlight[l.ID]++
+	p.mu.Unlock()
 	go func() {
+		defer func() {
+			p.mu.Lock()
+			if p.inFlight[l.ID]--; p.inFlight[l.ID] <= 0 {
+				delete(p.inFlight, l.ID)
+			}
+			p.mu.Unlock()
+		}()
 		var last error
 		for attempt := 0; attempt <= len(p.Backoff); attempt++ {
 			if attempt > 0 {
 				time.Sleep(p.Backoff[attempt-1])
+			}
+			if p.Current != nil {
+				cur, ok := p.Current(l.ID)
+				if !ok || !cur.Live(time.Now()) || cur.Callback == "" {
+					return // revoked, expired or callback cleared: stop quietly
+				}
+				l = cur
 			}
 			if last = p.post(l, payload); last == nil {
 				return

@@ -108,7 +108,7 @@ The bubble's notice reads `from ext:k7hq2x (chatgpt-sam)`.
 | Method & path | Purpose |
 |---|---|
 | `POST /x/<token>` | MCP Streamable HTTP (JSON-RPC: initialize, tools/list, tools/call, notifications → 202) |
-| `GET /x/<token>` with `Accept: text/event-stream` | SSE stream (B); also serves MCP clients that open a GET stream |
+| `GET /x/<token>` with `Accept: text/event-stream` | 405 — MCP clients parse that stream as JSON-RPC, so the reply stream lives only at `/events` (changed after review) |
 | `POST /x/<token>/send` `{text, subject?}` | send (plain JSON) → `{ok, id}` |
 | `GET /x/<token>/history?since=N` | pull (C) → `{messages:[...]}` |
 | `POST /x/<token>/callback` `{url}` | set/clear callback (A) |
