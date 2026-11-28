@@ -16,6 +16,7 @@ import (
 	"github.com/Sentinal-Glimpass/bubbles/internal/bus"
 	"github.com/Sentinal-Glimpass/bubbles/internal/caps"
 	"github.com/Sentinal-Glimpass/bubbles/internal/costmeter"
+	"github.com/Sentinal-Glimpass/bubbles/internal/extlink"
 	"github.com/Sentinal-Glimpass/bubbles/internal/groups"
 	"github.com/Sentinal-Glimpass/bubbles/internal/health"
 	"github.com/Sentinal-Glimpass/bubbles/internal/inbox"
@@ -83,6 +84,16 @@ type Kernel struct {
 	// survives before falling back to a fresh one (a doomed --resume exits fast).
 	// Tests set it to 0; real use gives claude a moment to fail.
 	RelaunchProbe time.Duration
+
+	// ExtSink receives every message a bubble sends to an outside agent
+	// ("ext:<id>", see internal/extlink): the daemon fans it out to the agent's
+	// live streams and callback. nil = no one listening (still kept in history).
+	ExtSink func(m inbox.Message)
+	// ExtLinks holds outside-agent links (nil = feature off). ExtRevoked is
+	// called after a revoke so live streams can be closed at once.
+	ExtLinks   *extlink.Store
+	ExtRevoked func(id string)
+	ExtPersist func() // saves the link store now (a revoke must survive a crash)
 
 	// RelaunchBackoff is the suppression window after the FIRST failed relaunch;
 	// it doubles per consecutive failure up to RelaunchBackoffCap, and after
@@ -583,6 +594,9 @@ func (k *Kernel) session(a addr.Address) runner.Session { return k.sessions.Get(
 func (k *Kernel) Send(from, to addr.Address, subject, body string, replyTo int, urgent bool) (int, error) {
 	if !k.Caps.CanSend(from, to) {
 		return 0, ErrNotContact
+	}
+	if extlink.IsExt(to) {
+		return k.sendToExt(from, to, subject, body, replyTo), nil
 	}
 	if !from.IsRoot() && !to.IsRoot() {
 		if b, ok := k.Reg.Get(to); ok && b.Disabled {
@@ -1608,6 +1622,7 @@ func (k *Kernel) DeleteBubble(a addr.Address) []addr.Address {
 		k.Caps.Purge(v)             // drop it from EVERY bubble's contacts, so no ghost lingers
 		k.Sched.PurgeBubble(v)      // drop any wake schedules for/by it
 		k.Tasks.PurgeParticipant(v) // cancel its open tasks / degrade tasks it verified
+		k.revokeLinksTo(v)          // its address may be re-issued: the old URLs must die
 		// Crash-loop state is per-address and nothing else clears it for a bubble
 		// that is gone: SetEnabled and ClearRelaunchFailures are unreachable once
 		// the registry entry is removed, and no relaunch can ever succeed to clear
@@ -1720,4 +1735,106 @@ func (k *Kernel) StartRoot(dir string) error {
 	}
 	k.setSession(addr.Root, sess)
 	return nil
+}
+
+// sendToExt records a bubble's message to an outside agent and hands it to
+// ExtSink. Nothing is typed into any session: the agent is not a bubble. The
+// message is filed Read so it never counts as anyone's unread mail; the agent
+// reads it through ExtThread (history) or the sink (stream / callback).
+func (k *Kernel) sendToExt(from, to addr.Address, subject, body string, replyTo int) int {
+	fromName := ""
+	if b, ok := k.Reg.Get(from); ok {
+		fromName = b.Label()
+	}
+	m := inbox.Message{From: from, FromName: fromName, To: to, Subject: subject, Body: body, ReplyTo: replyTo, Read: true}
+	m.ID = k.Store.Append(m)
+	if sink := k.ExtSink; sink != nil {
+		sink(m)
+	} else if k.Cost != nil {
+		k.Cost.Add(from, costmeter.FNoticesSuppressed, 1)
+	}
+	return m.ID
+}
+
+// ExtDeliver files an outside agent's message to its one target bubble. It is
+// urgent (wakes the bubble, so replies are timely) and grants the reply edge,
+// so the bubble answers with an ordinary send to the agent's ext: address.
+func (k *Kernel) ExtDeliver(from addr.Address, label string, target addr.Address, subject, body string) (int, error) {
+	if !extlink.IsExt(from) {
+		return 0, fmt.Errorf("kernel: %s is not an outside-agent address", from)
+	}
+	b, ok := k.Reg.Get(target)
+	if !ok {
+		return 0, fmt.Errorf("kernel: no bubble at %s", target)
+	}
+	if b.Disabled {
+		return 0, ErrDisabled
+	}
+	return k.deliverMessage(from, label, target, subject, body, 0, true, true), nil
+}
+
+// ExtThread returns the conversation between an outside agent and its bubble,
+// oldest first, keeping only messages with id > sinceID.
+func (k *Kernel) ExtThread(ext addr.Address, sinceID int) []inbox.Message {
+	all, _ := k.Store.Snapshot()
+	var out []inbox.Message
+	for _, m := range all {
+		if m.ID > sinceID && (m.From == ext || m.To == ext) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// ExtLinkTTLs are the expiry choices offered when minting an outside-agent
+// link, in picker order; 0 means never. Default is ExtLinkTTLs[ExtLinkDefaultTTL].
+var ExtLinkTTLs = []time.Duration{24 * time.Hour, 7 * 24 * time.Hour, 30 * 24 * time.Hour, 0}
+
+// ExtLinkDefaultTTL indexes ExtLinkTTLs: 30 days.
+const ExtLinkDefaultTTL = 2
+
+// ExtLinkURL is the URL an outside agent uses for l ("" if no HTTP server).
+func (k *Kernel) ExtLinkURL(l extlink.Link) string {
+	if k.WebhookBase == "" {
+		return ""
+	}
+	return k.WebhookBase + "/x/" + l.Token
+}
+
+// CreateExtLink mints a link from an outside agent to bubble target.
+func (k *Kernel) CreateExtLink(target addr.Address, label string, ttl time.Duration) (extlink.Link, error) {
+	if k.ExtLinks == nil {
+		return extlink.Link{}, errors.New("kernel: external links are not enabled")
+	}
+	if target.IsRoot() {
+		return extlink.Link{}, errors.New("kernel: links go to a bubble, not root")
+	}
+	if _, ok := k.Reg.Get(target); !ok {
+		return extlink.Link{}, fmt.Errorf("kernel: no bubble at %s", target)
+	}
+	return k.ExtLinks.Create(target, label, ttl, k.clockNow()), nil
+}
+
+// RevokeExtLink disables a link at once and closes its open streams.
+func (k *Kernel) RevokeExtLink(id string) bool {
+	if k.ExtLinks == nil || !k.ExtLinks.Revoke(id) {
+		return false
+	}
+	if k.ExtRevoked != nil {
+		k.ExtRevoked(id)
+	}
+	if k.ExtPersist != nil {
+		k.ExtPersist()
+	}
+	return true
+}
+
+// revokeLinksTo kills every link to bubble a (it is being deleted).
+func (k *Kernel) revokeLinksTo(a addr.Address) {
+	if k.ExtLinks == nil {
+		return
+	}
+	for _, l := range k.ExtLinks.ForTarget(a) {
+		k.RevokeExtLink(l.ID)
+	}
 }

@@ -63,6 +63,7 @@ func TestBackgroundChecksInventory(t *testing.T) {
 		{"save-inbox", 2 * time.Second, phaseAfterLoad},
 		{"save-tasks", 2 * time.Second, phaseAfterLoad},
 		{"save-schedules", 2 * time.Second, phaseAfterLoad},
+		{"save-extlinks", 2 * time.Second, phaseAfterLoad},
 	}
 
 	got := backgroundChecks(testCheckDeps(t))

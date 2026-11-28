@@ -28,7 +28,7 @@ for reference:
 - **[Claude Code](https://claude.com/claude-code)** — the `claude` CLI (Bubbles
   launches real `claude` sessions). You still authenticate it once (`claude`, sign in).
 - **Go 1.25+** — build toolchain (runtime doesn't need it).
-- **ngrok** *(optional)* — only for public webhook URLs (`bubbles --ngrok`).
+- **ngrok** *(optional)* — only for public webhook URLs and external agent links (`bubbles --ngrok`).
 - **Linux** with systemd `--user` gives per-bubble memory accounting; without it,
   bubbles still runs (uncapped).
 
@@ -195,6 +195,7 @@ bubbles --headroom                      # route the whole fleet through it
 | `i` | introduce: add bubbles (`Enter`), `Enter` again on a ✓ to finalize |
 | `g` | create a **group**: select bubbles → name it → options (introduce-all / attach a coordinator session) |
 | `G` | delete a group (asks whether to also delete the member bubbles) |
+| `L` | **external link**: a URL (expires in 1/7/30 days or never) that lets an outside agent — Claude Desktop, ChatGPT, Claude Code, any program — talk to this bubble. See [docs/EXTERNAL-AGENTS.md](docs/EXTERNAL-AGENTS.md) |
 | `0`–`9` | jump to a bound slot, or bind the highlighted bubble to a free one |
 | `m` then `0`–`9` | (re)assign the highlighted bubble to a slot |
 | `Ctrl+P` | toggle permission mode for new bubbles (allow-all ⇄ ask) |

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Sentinal-Glimpass/bubbles/internal/addr"
+	"github.com/Sentinal-Glimpass/bubbles/internal/extlink"
 	"github.com/Sentinal-Glimpass/bubbles/internal/kernel"
 	"github.com/Sentinal-Glimpass/bubbles/internal/runner"
 )
@@ -68,6 +69,12 @@ func startWebhookServer(k *kernel.Kernel) string {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/w/", func(w http.ResponseWriter, r *http.Request) { handleWebhook(k, limiter, w, r) })
 	mux.HandleFunc("/c/", func(w http.ResponseWriter, r *http.Request) { handleControl(k, limiter, w, r) })
+	// External agent links (/x/<token>): remote MCP + JSON + SSE for outside
+	// agents. Its own limiter: an agent's chat traffic must not spend a
+	// webhook's budget. Loopback callbacks only with BUBBLES_EXT_ALLOW_LOOPBACK=1.
+	if k.ExtLinks != nil {
+		newExtService(k, extlink.NewPusher(os.Getenv("BUBBLES_EXT_ALLOW_LOOPBACK") == "1"), newRateLimiter(2, 30)).mount(mux)
+	}
 	// /livez identifies this as a bubbles server (pid + workspace) so a client
 	// starting a new daemon can tell whether a port collision is another bubbles
 	// fleet (offer to kill it) or a foreign process (ask for a different port).

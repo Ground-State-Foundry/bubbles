@@ -50,6 +50,7 @@ var (
 		{"the message store", "loadInbox(baseDir, k)"},
 		{"the schedule store", "loadSchedules(baseDir, k)"},
 		{"the task ledger", "loadTasks(baseDir, k)"},
+		{"the external-agent links", "loadExtLinks(baseDir, k)"},
 	}
 	startupBinds = []struct{ what, needle string }{
 		{"the webhook server", "startWebhookServer(k)"},
