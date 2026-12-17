@@ -119,14 +119,18 @@ func claudeUsageRows(c ClaudeUsage) []string {
 		if r := resetIn(w.ResetsAt); r != "" {
 			reset = panelStyle.Render(" · " + r)
 		}
-		rows = append(rows, fmt.Sprintf(" %-13s ", w.Label)+sevStyle(w.Sev).Render(fmt.Sprintf("%3d%%", w.Pct))+reset)
+		saved := ""
+		if w.HRKnown {
+			saved = panelStyle.Render(" · ") + hrGood.Render(fmt.Sprintf("-%.1f%%", w.HRSaved)) + panelStyle.Render(" hr")
+		}
+		rows = append(rows, fmt.Sprintf(" %-13s ", w.Label)+sevStyle(w.Sev).Render(fmt.Sprintf("%3d%%", w.Pct))+reset+saved)
 	}
 	return rows
 }
 
 // headroomRows renders the token-compression status: an ON/warming indicator and
 // the cumulative token savings once the proxy reports any.
-func headroomRows(h Headroom) []string {
+func headroomRows(h Headroom, c ClaudeUsage) []string {
 	if !h.On {
 		return nil
 	}
@@ -136,12 +140,15 @@ func headroomRows(h Headroom) []string {
 	}
 	rows := []string{panelHead.Render("HEADROOM") + " " + status}
 	if h.Ready {
-		if h.SavingsPct <= 0 {
-			rows = append(rows, panelStyle.Render(" saved   —  (no data yet)"))
-		} else {
-			saved := hrGood.Render(fmt.Sprintf("%.0f%%", h.SavingsPct))
-			rows = append(rows, " saved "+saved+panelStyle.Render("  "+humanUSD(h.SavedUSD)))
+		// The share of this week's usage compression saved: the same unit as
+		// the weekly usage row above it, not dollars.
+		row := panelStyle.Render(" saved   —  (no data yet)")
+		for _, w := range c.Windows {
+			if w.Label == "weekly usage" && w.HRKnown {
+				row = " saved " + hrGood.Render(fmt.Sprintf("%.1f%%", w.HRSaved)) + panelStyle.Render(" of weekly usage")
+			}
 		}
+		rows = append(rows, row)
 	}
 	return rows
 }
@@ -262,7 +269,7 @@ func fleetHealthRows(h FleetHealth, width int) []string {
 // CPU when any are live.
 func usagePanel(u Model) []string {
 	lines := claudeUsageRows(u.claude)
-	lines = append(lines, headroomRows(u.headroom)...)
+	lines = append(lines, headroomRows(u.headroom, u.claude)...)
 	// Resources are ALWAYS shown (even at 0 hot — RAM 0B · CPU 0%), so the metrics
 	// corner never disappears when the fleet is idle.
 	lines = append(lines,
