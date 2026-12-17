@@ -846,7 +846,22 @@ func cgroupPath(pid int) (string, bool) {
 	if i < 0 {
 		return "", false
 	}
-	return line[i+2:], true
+	path := line[i+2:]
+	if !isOwnScope(path) {
+		// Not a scope of its own (systemd --user unavailable): the cgroup is
+		// shared with the whole login, so its counters say nothing about this
+		// session. Callers fall back to the process's own figures.
+		return "", false
+	}
+	return path, true
+}
+
+// isOwnScope reports whether a cgroup path is a transient scope that
+// systemd-run created for one launch (run-*.scope), as opposed to a shared
+// login session or service cgroup.
+func isOwnScope(path string) bool {
+	base := filepath.Base(path)
+	return strings.HasPrefix(base, "run-") && strings.HasSuffix(base, ".scope")
 }
 
 // cgroupMemCurrent reads memory.current for pid's cgroup v2 (0::<path> in
