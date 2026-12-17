@@ -38,6 +38,9 @@ func (k *Kernel) candidates(live []sessions.Live, measureMem bool) []paging.Cand
 		tokens = k.Cost.Snapshot()
 	}
 	now := k.clockNow()
+	k.focusMu.Lock()
+	open := k.focused
+	k.focusMu.Unlock()
 	out := make([]paging.Candidate, 0, len(live))
 	for _, e := range live {
 		var mem uint64
@@ -63,6 +66,9 @@ func (k *Kernel) candidates(live []sessions.Live, measureMem bool) []paging.Cand
 			ContextTokens: tokens[e.Addr].ContextTokens,
 			IdleFor:       idle,
 			AlwaysOn:      k.isAlwaysOn(e.Addr),
+			// The bubble on the operator's screen is in use however quiet it
+			// is: killing it left a frozen screen (the 2026-12-17 outage).
+			Open: open != "" && e.Addr == open,
 		})
 	}
 	return out

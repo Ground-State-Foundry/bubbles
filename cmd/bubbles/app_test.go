@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"github.com/Sentinal-Glimpass/bubbles/internal/addr"
+	"github.com/Sentinal-Glimpass/bubbles/internal/runner"
 )
 
 func TestMarkActionJumpVsBind(t *testing.T) {
@@ -59,5 +61,23 @@ func TestDiveScan(t *testing.T) {
 	}
 	if _, cmd, _, _ = diveScan(armed, []byte{L}); cmd != diveFleet {
 		t.Fatalf("the pending leader must complete the chord on the next read, got %q", cmd)
+	}
+}
+
+// The open view must learn when its claude dies under it (crash, OOM, a kill):
+// the old view sat on the dead screen forever, ignoring keys.
+func TestSessionEndedSignalsDeath(t *testing.T) {
+	s := &runner.FakeSession{}
+	ended := sessionEnded(s, 10*time.Millisecond, make(chan struct{}))
+	select {
+	case <-ended:
+		t.Fatal("reported a live session as ended")
+	case <-time.After(50 * time.Millisecond):
+	}
+	_ = s.Close()
+	select {
+	case <-ended:
+	case <-time.After(time.Second):
+		t.Fatal("a dead session was never reported")
 	}
 }
