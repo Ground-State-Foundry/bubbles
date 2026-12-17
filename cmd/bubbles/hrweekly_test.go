@@ -44,10 +44,10 @@ func TestHRLedgerSavedShareOfUsage(t *testing.T) {
 	// 1000 cache-read tokens + 10 output = 100 + 50 = 150 usage units.
 	// Repeated content-block lines of one turn count once (the fullest).
 	hrWrite(t, tr,
-		hrTurn(now.Add(-time.Hour), "m1", "claude-opus-5-5", 0, 1000, 5),
-		hrTurn(now.Add(-time.Hour), "m1", "claude-opus-5-5", 0, 1000, 10))
+		hrTurn(now.Add(-5*time.Hour), "m1", "claude-opus-5-5", 0, 1000, 5),
+		hrTurn(now.Add(-5*time.Hour), "m1", "claude-opus-5-5", 0, 1000, 10))
 	// 500 tokens removed -> 500 * 0.1 = 50 units. Share = 50/(150+50) = 25%.
-	hrWrite(t, ev, hrEvent(now.Add(-time.Hour), "claude-opus-5-5", 500, 4e-6))
+	hrWrite(t, ev, hrEvent(now.Add(-5*time.Hour), "claude-opus-5-5", 500, 4e-6))
 
 	l := newHRLedger(filepath.Join(dir, "projects"), ev)
 	l.Refresh(now)
@@ -62,14 +62,14 @@ func TestHRLedgerSavedShareOfUsage(t *testing.T) {
 		t.Fatal("a model with no usage must report no data")
 	}
 
-	// Incremental: only appended lines are read, and a turn outside the
-	// window (before start) is not counted.
+	// Incremental: only appended lines are read, and usage before the window
+	// start is not counted (buckets are hourly, so keep them hours apart).
 	hrWrite(t, tr, hrTurn(now.Add(-30*time.Minute), "m2", "claude-opus-5-5", 0, 1000, 10))
 	l.Refresh(now)
 	if pct, _ := l.SavedPct(now.Add(-7*24*time.Hour), ""); math.Abs(pct-50.0/350*100) > 0.01 {
 		t.Fatalf("after append saved = %.2f%%, want %.2f%%", pct, 50.0/350*100)
 	}
-	if pct, _ := l.SavedPct(now.Add(-45*time.Minute), ""); pct != 0 {
+	if pct, ok := l.SavedPct(now.Add(-2*time.Hour), ""); !ok || pct != 0 {
 		t.Fatalf("window start ignored: %.2f%%", pct)
 	}
 }
