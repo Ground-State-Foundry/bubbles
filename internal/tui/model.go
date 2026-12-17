@@ -46,6 +46,11 @@ type UsageWindow struct {
 	Pct      int
 	Sev      string // normal | warning | high | critical
 	ResetsAt time.Time
+	// HRSaved is the share of this window's usage that headroom's compression
+	// saved, in percent; HRKnown is false when it isn't measured (headroom off,
+	// not a weekly window, no data yet).
+	HRSaved float64
+	HRKnown bool
 }
 
 // ClaudeUsage is the account's Claude subscription usage (what `/usage` shows):

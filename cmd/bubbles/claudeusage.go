@@ -157,8 +157,12 @@ func claudeUsageStep(curProg interface{ Load() *tea.Program }) func() {
 	}
 	var last tui.ClaudeUsage
 	var lastFetch time.Time
+	hr := headroomWeekly()
 	fetch := func() {
 		if u, err := fetchClaudeUsage(); err == nil {
+			if hr != nil {
+				hr.annotate(u.Windows)
+			}
 			last, lastFetch = u, time.Now()
 		}
 	}

@@ -122,7 +122,11 @@ func (r *LocalRunner) endLaunch(a addr.Address) {
 // events) that records the live session id to SessionFile(a), so bubbles learns
 // the CURRENT conversation id even after an in-session /resume. Returns "" if no
 // SessionFile is configured.
-func (r *LocalRunner) writeSettings(a addr.Address) string {
+//
+// It also sets a status line naming the bubble ("0.14 tumpin"), which claude
+// draws right above its permission-mode footer — unless the operator has a
+// statusLine of their own, which --settings would otherwise replace.
+func (r *LocalRunner) writeSettings(a addr.Address, name string) string {
 	if r.SessionFile == nil {
 		return ""
 	}
@@ -142,6 +146,13 @@ func (r *LocalRunner) writeSettings(a addr.Address) string {
 		"UserPromptSubmit": hook, // fires on every user turn
 		"Stop":             hook, // fires at the end of every assistant turn
 	}}
+	if !operatorHasStatusLine() {
+		label := a.String()
+		if name != "" {
+			label += " " + name
+		}
+		cfg["statusLine"] = map[string]any{"type": "command", "command": "printf '%s\\n' " + shellQuote(label), "padding": 0}
+	}
 	b, err := json.Marshal(cfg)
 	if err != nil {
 		return ""
@@ -231,7 +242,7 @@ func (r *LocalRunner) Launch(a addr.Address, dir string, opts SpawnOpts) (Sessio
 			args = append(args, "--strict-mcp-config") // only OUR server; ignore inherited MCP servers
 		}
 	}
-	if sp := r.writeSettings(a); sp != "" {
+	if sp := r.writeSettings(a, opts.Name); sp != "" {
 		args = append(args, "--settings", sp) // hook that tracks the live session id
 	}
 	if r.CitizenPrompt != "" {
@@ -890,4 +901,28 @@ func (r *LocalRunner) launchModel(own string) string {
 	}
 	id, _ := ResolveModel(name)
 	return id
+}
+
+// operatorHasStatusLine reports whether ~/.claude/settings.json defines its own
+// statusLine.
+func operatorHasStatusLine() bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+	if err != nil {
+		return false
+	}
+	var s map[string]json.RawMessage
+	if json.Unmarshal(b, &s) != nil {
+		return false
+	}
+	_, ok := s["statusLine"]
+	return ok
+}
+
+// shellQuote single-quotes s for sh, so it is printed verbatim.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
