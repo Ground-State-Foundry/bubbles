@@ -405,3 +405,43 @@ func TestFailedResumeIsNotARewarm(t *testing.T) {
 		t.Fatalf("rewarms after a lost resume = %d, want 0: the fresh conversation has no context to re-pay", got)
 	}
 }
+
+// TestOpenBubbleIsNeverPagedOut is the 2026-12-17 outage: the operator opened a
+// bubble, it finished its turn and sat quiet at its prompt, and 30 minutes later
+// the idle sweep (and the memory budget) killed it UNDER the open view — the
+// operator came back to a frozen, blank screen. The bubble being viewed is in
+// use by definition, quiet or not.
+func TestOpenBubbleIsNeverPagedOut(t *testing.T) {
+	fr := runner.NewFake()
+	k := New(fr)
+	k.RelaunchProbe = 0
+	k.IdleTimeout = 10 * time.Minute
+
+	open, _ := k.Spawn(addr.Root, "open", "/tmp/o", runner.SpawnOpts{Name: "open"})
+	other, _ := k.Spawn(addr.Root, "other", "/tmp/x", runner.SpawnOpts{Name: "other"})
+	k.EnsureAlive(open)
+	k.EnsureAlive(other)
+	fr.Session(open).SetLastActivity(time.Now().Add(-time.Hour))
+	fr.Session(other).SetLastActivity(time.Now().Add(-time.Hour))
+	k.SetFocus(open)
+
+	k.EvictIdle()
+	if !k.IsHot(open) {
+		t.Fatal("the bubble the operator has open was paged out for idleness")
+	}
+	if k.IsHot(other) {
+		t.Fatal("precondition: an unviewed idle bubble should still page out")
+	}
+
+	k.MemBudget = 1 // over budget: everything evictable goes — except the open one
+	k.EnforceBudget()
+	if !k.IsHot(open) {
+		t.Fatal("the bubble the operator has open was paged out for memory")
+	}
+
+	k.UnsetFocus(open) // once the operator leaves, it is ordinary again
+	k.EvictIdle()
+	if k.IsHot(open) {
+		t.Fatal("after leaving, an idle bubble should page out normally")
+	}
+}

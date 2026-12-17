@@ -25,6 +25,7 @@ type Candidate struct {
 	ContextTokens int64         // proxy for rewarm cost; 0 = unknown (see neutralTokens)
 	IdleFor       time.Duration // how long since its last activity
 	AlwaysOn      bool          // always-on receivers are never paged out
+	Open          bool          // the operator is viewing it right now: never paged out
 }
 
 // Config is the policy's tuning.
@@ -98,7 +99,7 @@ func neutralTokens(live []Candidate) int64 {
 func evictable(live []Candidate) []Candidate {
 	out := make([]Candidate, 0, len(live))
 	for _, c := range live {
-		if c.Addr.IsRoot() || c.AlwaysOn {
+		if c.Addr.IsRoot() || c.AlwaysOn || c.Open {
 			continue
 		}
 		out = append(out, c)

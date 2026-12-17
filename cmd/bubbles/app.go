@@ -1042,13 +1042,23 @@ func diveScan(armed bool, p []byte) (forward []byte, cmd byte, rest []byte, arme
 // crash-loop give-up, resuming the conversation, or starting a fresh one when
 // the conversation is gone — so entering any bubble lands in a claude session.
 func diveInto(k *kernel.Kernel, a addr.Address, marks map[int]addr.Address) (next addr.Address, launched bool) {
+	// Raw BEFORE the launch. Starting a cold bubble takes seconds; in cooked
+	// mode the leader key Ctrl-\ pressed in that window is the terminal's QUIT
+	// character, and it SIGQUIT-killed the whole hosted fleet (2026-12-17).
+	if old, err := term.MakeRaw(int(os.Stdin.Fd())); err == nil {
+		defer term.Restore(int(os.Stdin.Fd()), old)
+	}
+	// Focus before the launch too: the bubble being opened is in use, so no
+	// page-out may take it while it boots (see kernel candidates()).
+	k.SetFocus(a)
+	defer k.UnsetFocus(a)
+	fmt.Print("\x1b[r\x1b[0m\x1b[2J\x1b[H")
+	fmt.Printf("starting %s …\r\n", a)
 	sess := k.EnsureForOperator(a)
 	ps, ok := sess.(runner.PTYSession)
 	if !ok || ps == nil {
 		return "", false // launch failed (bad dir/args, crashed on boot) — caller surfaces it
 	}
-	k.SetFocus(a)
-	defer k.UnsetFocus(a)
 	f := ps.PTY()
 
 	// claude's PTY is exactly the operator's terminal. Resizes reach us as
@@ -1066,12 +1076,24 @@ func diveInto(k *kernel.Kernel, a addr.Address, marks map[int]addr.Address) (nex
 			sizeChild()
 		}
 	}()
-	defer signal.Stop(winch)
-
-	if old, err := term.MakeRaw(int(os.Stdin.Fd())); err == nil {
-		defer term.Restore(int(os.Stdin.Fd()), old)
-	}
+	defer func() { signal.Stop(winch); close(winch) }() // ends the resize goroutine (one leaked per dive before)
 	defer fmt.Print(diveExitReset)
+
+	// If claude dies under the open view (crash, OOM kill), say so; the next
+	// key reopens the bubble, which relaunches it. The old view sat on the
+	// dead screen forever, swallowing keys.
+	leave := make(chan struct{})
+	defer close(leave)
+	ended := sessionEnded(ps, 500*time.Millisecond, leave)
+	var dead atomic.Bool
+	go func() {
+		select {
+		case <-leave:
+		case <-ended:
+			dead.Store(true)
+			fmt.Print("\r\n\x1b[0m\x1b[7m " + a.String() + "'s claude session ended — press any key to restart it (Ctrl-\\ Ctrl-\\ for the fleet) \x1b[0m\r\n")
+		}
+	}()
 
 	// Blank screen, claude's terminal modes, then a fresh frame: claude clears
 	// and redraws its whole screen on a size change, so a one-row nudge and back
@@ -1100,6 +1122,12 @@ func diveInto(k *kernel.Kernel, a addr.Address, marks map[int]addr.Address) (nex
 		}
 		k.NoteKeystroke() // presence: this dive is attended (context pump, recovery)
 		p := buf[:n]
+		if dead.Load() {
+			if _, c, _, _ := diveScan(armed, p); c == diveFleet {
+				return "", true
+			}
+			return a, true // reopen: EnsureForOperator relaunches it
+		}
 		for {
 			var fwd []byte
 			var cmd byte
@@ -1159,4 +1187,27 @@ func durErr(err error) string {
 		return err.Error()
 	}
 	return "must not be negative"
+}
+
+// sessionEnded returns a channel that is closed once s stops being alive,
+// polled every interval. Its goroutine exits then, or when stop is closed
+// (the operator left the view), in which case the channel is never closed.
+func sessionEnded(s runner.Session, every time.Duration, stop <-chan struct{}) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		t := time.NewTicker(every)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				if !s.Alive() {
+					close(done)
+					return
+				}
+			}
+		}
+	}()
+	return done
 }
